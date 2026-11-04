@@ -70,35 +70,62 @@ describe("OpenCode rewind", () => {
   });
 });
 
-test("OpenCode v2 commits conversation and file rewind only after staging succeeds", async () => {
+test.each([
+  { mode: "conversation and files", method: "revertBoth", files: true },
+  { mode: "conversation only", method: "revertConversation", files: false },
+] as const)(
+  "OpenCode v2 commits $mode rewind only after staging succeeds",
+  async ({ method, files }) => {
+    const harness = new V2Harness();
+    const operations: string[] = [];
+    harness.interrupt = async () => {
+      operations.push("interrupt");
+      return { interrupted: true };
+    };
+    harness.api.session.revert.stage = async (input) => {
+      expect(input).toEqual({ sessionID: "session", messageID: "user-message", files });
+      operations.push("stage");
+      return harness.info;
+    };
+    harness.api.session.revert.commit = async (input) => {
+      expect(input).toEqual({ sessionID: "session" });
+      operations.push("commit");
+      return harness.info;
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session[method]!({ messageId: "user-message" });
+      expect(operations).toEqual(["interrupt", "stage", "commit"]);
+      harness.api.session.revert.stage = async () => {
+        throw new Error("snapshot missing");
+      };
+      await expect(session[method]!({ messageId: "missing" })).rejects.toThrow("snapshot missing");
+      expect(operations).toEqual(["interrupt", "stage", "commit", "interrupt"]);
+    } finally {
+      await session.close();
+    }
+  },
+);
+
+test("OpenCode v2 advertises conversation and combined rewind, but not files-only rewind", async () => {
   const harness = new V2Harness();
-  const operations: string[] = [];
-  harness.interrupt = async () => {
-    operations.push("interrupt");
-    return { interrupted: true };
-  };
-  harness.api.session.revert.stage = async (input) => {
-    expect(input).toEqual({ sessionID: "session", messageID: "user-message", files: true });
-    operations.push("stage");
-    return harness.info;
-  };
-  harness.api.session.revert.commit = async () => {
-    operations.push("commit");
-    return harness.info;
-  };
   const client = new OpenCodeV2AgentClient({
     logger: createTestLogger(),
     runtime: harness.runtime,
   });
   const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
   try {
-    await session.revertBoth!({ messageId: "user-message" });
-    expect(operations).toEqual(["interrupt", "stage", "commit"]);
-    harness.api.session.revert.stage = async () => {
-      throw new Error("snapshot missing");
+    const expected = {
+      supportsRewindConversation: true,
+      supportsRewindFiles: false,
+      supportsRewindBoth: true,
     };
-    await expect(session.revertBoth!({ messageId: "missing" })).rejects.toThrow("snapshot missing");
-    expect(operations).toEqual(["interrupt", "stage", "commit", "interrupt"]);
+    expect(rewindCapabilities(client.capabilities)).toEqual(expected);
+    expect(rewindCapabilities(session.capabilities)).toEqual(expected);
   } finally {
     await session.close();
   }

@@ -409,13 +409,19 @@ export class OpenCodeV2Session implements AgentSession {
   interrupt() {
     return this.turns.interrupt();
   }
-  async revertBoth(input: { messageId: string }) {
+  revertConversation(input: { messageId: string }): Promise<void> {
+    return this.revert({ ...input, files: false });
+  }
+  revertBoth(input: { messageId: string }): Promise<void> {
+    return this.revert({ ...input, files: true });
+  }
+  private async revert(input: { messageId: string; files: boolean }): Promise<void> {
     await this.interrupt();
     await this.reconnectIfExited();
     await this.client.session.revert.stage({
       sessionID: this.id,
       messageID: input.messageId,
-      files: true,
+      files: input.files,
     });
     await this.client.session.revert.commit({ sessionID: this.id });
   }
